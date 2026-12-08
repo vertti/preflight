@@ -1,7 +1,7 @@
 [tools]
 go = "1.27.4"
 golangci-lint = "2.15.0"
-dprint = "0.66.2"
+dprint = "0.66.3"
 hk = "2.16.0"
 pkl = "0.33.1"
 "go:golang.org/x/vuln/cmd/govulncheck" = "1.10.0"
