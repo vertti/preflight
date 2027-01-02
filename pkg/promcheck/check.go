@@ -95,7 +95,11 @@ func (c *Check) Run() check.Result {
 		respBody, err := httpclient.ReadBody(resp.Body)
 		_ = resp.Body.Close()
 		if err != nil {
-			return result.Failf("failed to read response body: %v", err)
+			if attempt < maxAttempts {
+				time.Sleep(retryDelay)
+				continue
+			}
+			return result.FailAfter(maxAttempts, "failed to read response body: %v", err)
 		}
 
 		// Check HTTP status

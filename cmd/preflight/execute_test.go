@@ -9,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -435,6 +437,63 @@ func TestPrometheusCommand(t *testing.T) {
 		_, err := executeCommand("prometheus")
 		assert.Error(t, err)
 	})
+}
+
+// A response can fail after its headers arrive (e.g. an interrupted health
+// endpoint). Such a failure must consume a retry just like a failed request.
+func TestRetryOnTruncatedResponseBody(t *testing.T) {
+	tests := []struct {
+		name    string
+		command string
+		flags   []string
+		body    string
+	}{
+		{"http contains", "http", []string{"--contains", "healthy"}, `{"status":"healthy"}`},
+		{"http JSON path", "http", []string{"--json-path", "status=healthy"}, `{"status":"healthy"}`},
+		{"prometheus", "prometheus", []string{"--query", "up", "--exact", "1"}, `{"status":"success","data":{"resultType":"scalar","result":[1234567890,"1"]}}`},
+	}
+	modes := []struct {
+		name         string
+		retries      int
+		brokenBodies int32
+		wantAttempts int32
+		wantErr      bool
+	}{
+		{"recovers", 1, 1, 2, false},
+		{"exhausted", 2, 3, 3, true},
+		{"no retry", 0, 1, 1, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, mode := range modes {
+				t.Run(mode.name, func(t *testing.T) {
+					var attempts atomic.Int32
+					ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						if attempts.Add(1) <= mode.brokenBodies {
+							// Send a short body with a larger declared length.
+							// The client gets HTTP 200 but reading the body
+							// returns io.ErrUnexpectedEOF.
+							w.Header().Set("Content-Length", "1000")
+							_, _ = w.Write([]byte("{"))
+							return
+						}
+						_, _ = w.Write([]byte(tt.body))
+					}))
+					defer ts.Close()
+
+					args := append([]string{tt.command, ts.URL, "--retry", strconv.Itoa(mode.retries), "--retry-delay", "1ms"}, tt.flags...)
+					_, err := executeCommand(args...)
+					assert.Equal(t, mode.wantAttempts, attempts.Load())
+					if mode.wantErr {
+						require.Error(t, err)
+					} else {
+						require.NoError(t, err)
+					}
+				})
+			}
+		})
+	}
 }
 
 func TestHashCommandMore(t *testing.T) {
